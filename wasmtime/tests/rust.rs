@@ -27,7 +27,13 @@ async fn execute(component: &[u8]) -> Result<()> {
     }
 
     let mut linker = Linker::new(&engine);
-    wasmtime_wasi::p2::add_to_linker_async(&mut linker).context("add wasi to linker")?;
+    // Rust's `wasm32-wasip2` standard library imports `wasi:cli/exit` with
+    // `exit-with-code` as of Rust 1.100, which this Wasmtime gates behind an
+    // unstable feature.
+    let mut options = wasmtime_wasi::p2::bindings::LinkOptions::default();
+    options.cli_exit_with_code(true);
+    wasmtime_wasi::p2::add_to_linker_with_options_async(&mut linker, &options)
+        .context("add wasi to linker")?;
     let mut store = Store::new(
         &engine,
         Ctx {
