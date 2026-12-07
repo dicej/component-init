@@ -5,7 +5,7 @@ use {
     async_trait::async_trait,
     futures::future::BoxFuture,
     std::{
-        collections::{HashMap, HashSet, hash_map::Entry},
+        collections::{BTreeMap, HashSet, btree_map::Entry},
         convert, iter,
         ops::Range,
     },
@@ -98,7 +98,9 @@ struct MemoryInfo {
     export_name: String,
     ty: wasmparser::MemoryType,
 }
-type GlobalMap<T> = HashMap<u32, HashMap<u32, T>>;
+// Ordered by index, so the instrumented component's imports and exports come
+// out in the same order every time.
+type GlobalMap<T> = BTreeMap<u32, BTreeMap<u32, T>>;
 #[derive(Debug)]
 enum GlobalExport {
     Existing {
@@ -197,10 +199,10 @@ impl Instrumentation {
         }
     }
     async fn measure(&self, invoker: &mut Box<dyn Invoker>) -> Result<Measurement> {
-        let mut globals = HashMap::new();
+        let mut globals = BTreeMap::new();
 
         for (module_index, globals_to_export) in &self.globals {
-            let mut my_global_values = HashMap::new();
+            let mut my_global_values = BTreeMap::new();
             for (global_index, (global_export, ty)) in globals_to_export {
                 my_global_values.insert(
                     *global_index,
@@ -321,7 +323,7 @@ fn instrument(component_stage1: &[u8]) -> Result<(Vec<u8>, Instrumentation)> {
     let mut function_count = 0;
     let mut type_count = 0;
     let mut instrumentation = Instrumentation::default();
-    let mut instantiations = HashMap::new();
+    let mut instantiations = BTreeMap::new();
     let mut instrumented_component = Component::new();
     let mut parser = Parser::new(0).parse_all(component_stage1);
     #[allow(clippy::while_let_on_iterator)]
@@ -1056,5 +1058,39 @@ fn copy_module_section(section: Option<(u8, Range<u64>)>, module: &[u8], result:
             data: &module
                 [usize::try_from(range.start).unwrap()..usize::try_from(range.end).unwrap()],
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instrumentation_is_deterministic() -> Result<()> {
+        // Two modules with several mutable globals each, so the instrumented
+        // component lists globals and instantiations from more than one module.
+        let globals = (0..16)
+            .map(|value| format!("(global (mut i32) (i32.const {value}))"))
+            .collect::<String>();
+        let component = wat::parse_str(format!(
+            r#"
+            (component
+                (core module $a (memory (export "memory") 1) {globals})
+                (core module $b {globals})
+                (core instance $a (instantiate $a))
+                (core instance $b (instantiate $b))
+            )
+            "#
+        ))?;
+
+        let (first, _) = instrument(&component)?;
+        for _ in 0..8 {
+            let (again, _) = instrument(&component)?;
+            assert!(
+                first == again,
+                "instrumenting the same component twice produced different bytes"
+            );
+        }
+        Ok(())
     }
 }
